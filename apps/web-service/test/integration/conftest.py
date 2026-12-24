@@ -3,9 +3,14 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent.parent.parent.parent.parent / ".env.test")
 os.environ["DB_NAME"] = "duyi_integration_test_db"
 
-from app.core.config import db_settings
+from app.core.config import DBSettings
+
+db_settings = DBSettings()
 
 import pytest
 import psycopg2
@@ -36,7 +41,6 @@ def _create_cur():
 
 
 def pytest_sessionstart(session):
-
     with _create_cur() as cur:
         cur.execute(
             f"SELECT pg_terminate_backend(pg_stat_activity.pid) "
@@ -61,9 +65,6 @@ def pytest_sessionstart(session):
 
 
 def pytest_sessionfinish(session, exitstatus):
-    if session.config.option.collectonly:
-        return
-
     with _create_cur() as cur:
         cur.execute(
             f"SELECT pg_terminate_backend(pg_stat_activity.pid) "
@@ -90,13 +91,33 @@ async def db_session():
 
     async with engine.begin() as conn:
         for table in reversed(Base.metadata.sorted_tables):
-            await conn.execute(text(f'TRUNCATE TABLE "{table.name}" RESTART IDENTITY CASCADE'))
+            await conn.execute(
+                text(f'TRUNCATE TABLE "{table.name}" RESTART IDENTITY CASCADE')
+            )
 
-    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    session_factory = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False
+    )
     async with session_factory() as session:
         yield session
 
     await engine.dispose()
+
+
+@pytest.fixture
+async def auth_token(db_session):
+    from app.schema.user import UserLogin, UserRegister
+    from app.service.user_service import UserService
+
+    svc = UserService(db_session)
+    await svc.register(UserRegister(username="testuser", password="test123456"))
+    result = await svc.login(UserLogin(username="testuser", password="test123456"))
+    return result.access_token
+
+
+@pytest.fixture
+def auth_headers(auth_token):
+    return {"Authorization": f"Bearer {auth_token}"}
 
 
 @pytest.fixture

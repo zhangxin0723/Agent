@@ -6,9 +6,13 @@ from pathlib import Path
 from contextlib import contextmanager
 
 # ─── 必须在任何 app 导入之前设置环境变量 ───
+from dotenv import load_dotenv
 
-os.environ.setdefault("DB_NAME", "duyi_test_db")
-from app.core.config import db_settings
+load_dotenv(Path(__file__).resolve().parent.parent.parent.parent.parent / ".env.test")
+os.environ["DB_NAME"] = "duyi_e2e_test_db"
+from app.core.config import DBSettings
+
+db_settings = DBSettings()
 
 import pytest
 import psycopg2
@@ -83,7 +87,6 @@ def _stop_server():
 
 
 def pytest_sessionstart(session):
-
     with _create_cur() as cur:
         cur.execute(
             f"SELECT pg_terminate_backend(pg_stat_activity.pid) "
@@ -110,9 +113,6 @@ def pytest_sessionstart(session):
 
 
 def pytest_sessionfinish(session, exitstatus):
-    if session.config.option.collectonly:
-        return
-
     _stop_server()
 
     with _create_cur() as cur:
@@ -146,6 +146,31 @@ async def async_client():
         yield client
 
 
+REGISTER_URL = "/api/auth/register"
+LOGIN_URL = "/api/auth/login"
+
+
+async def _register_and_login(client) -> str:
+    await client.post(
+        REGISTER_URL,
+        json={"username": "e2etestuser", "password": "test123456"},
+    )
+    resp = await client.post(
+        LOGIN_URL,
+        json={"username": "e2etestuser", "password": "test123456"},
+    )
+    return resp.json()["data"]["access_token"]
+
+
+@pytest.fixture
+async def auth_headers(async_client):
+    token = await _register_and_login(async_client)
+    return {"Authorization": f"Bearer {token}"}
+
+
+_SKIP_CLEANUP_TABLES = {"settinggroup", "setting"}
+
+
 @pytest.fixture(autouse=True)
 async def cleanup_db(async_client):
     yield
@@ -162,6 +187,8 @@ async def cleanup_db(async_client):
 
     async with engine.begin() as conn:
         for table in reversed(Base.metadata.sorted_tables):
+            if table.name in _SKIP_CLEANUP_TABLES:
+                continue
             await conn.execute(
                 text(f'TRUNCATE TABLE "{table.name}" RESTART IDENTITY CASCADE')
             )
